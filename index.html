@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>GATOR.</title>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/tone/14.8.49/Tone.js"></script>
+    <style>
+        :root { --bg: #ffff; --fg: #000; --border: 3px solid #000; }
+        body { background: var(--bg); color: var(--fg); font-family: 'Courier New', monospace; display: flex; justify-content: center; padding: 20px; margin: 0; text-transform: uppercase; }
+        .app { width: 100%; max-width: 1300px; border: var(--border); padding: 40px; box-sizing: border-box; }
+        
+        /* Piano Roll */
+        #viewport { width: 100%; height: 300px; background: #000; border: var(--border); position: relative; overflow: hidden; margin-bottom: 20px; }
+        .note { position: absolute; background: #000; border: 1px solid #fff; z-index: 2; cursor: pointer; }
+        .grid-v { position: absolute; width: 1px; height: 100%; background: #222; }
+        #playhead { position: absolute; width: 5px; height: 100%; background: #fff; z-index: 5; mix-blend-mode: difference; }
+
+        /* Text to Bass Area */
+        .neural-input { margin-bottom: 30px; display: grid; grid-template-columns: 3fr 1fr 1fr; gap: 10px; }
+        textarea { background: #fff; border: var(--border); color: #fff; padding: 15px; font-family: inherit; resize: none; border-radius: 0; }
+        
+        /* Grid Layout */
+        .controls-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 20px; margin-bottom: 30px; }
+        .group { display: flex; flex-direction: column; gap: 8px; }
+        label { font-weight: 900; font-size: 0.7rem; color: #888; letter-spacing: 2px; }
+        
+        select, input { background: #000; border: var(--border); color: #fff; padding: 12px; font-weight: bold; font-family: inherit; border-radius: 0; }
+        select:focus, input:focus { background: #fff; color: #000; }
+
+        .btn-row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 10px; }
+        button { border: var(--border); background: #000; color: #fff; padding: 20px 5px; font-weight: 900; cursor: pointer; border-radius: 0; transition: 0.1s; font-family: inherit; }
+        button:hover { background: #fff; color: #000; }
+    </style>
+</head>
+<body>
+
+<div class="app">
+    <div style="display:flex; justify-content:space-between; align-items:flex-end; margin-bottom:30px;">
+        <h1 style="margin:0; font-size:2.5rem;">GATOR.<br>Bass sequencer</h1>
+        <div id="status">CORE_READY</div>
+    </div>
+
+    <label>TEXT_TO_BASS / PATTERN_INPUT</label>
+    <div class="neural-input">
+        <textarea id="textInput" placeholder="Describe a rhythm (e.g., 'fast offbeat with a jump') or paste MIDI note numbers..."></textarea>
+        <button onclick="processText()">[ PARSE ]</button>
+        <button onclick="mimicStyle()" style="background:#fff; color:#000;">[ MIMIC ]</button>
+    </div>
+
+    <div id="viewport">
+        <div id="playhead"></div>
+        <div id="grid-container"></div>
+        <div id="notes-container"></div>
+    </div>
+
+    <div class="controls-grid">
+        <div class="group">
+            <label>WORLD_HIT_DNA</label>
+            <select id="hitAlgo">
+                <option value="mau_p">TECH</option>
+                <option value="jersey">CLUB</option>
+                <option value="amapiano">VIBE</option>
+                <option value="phonk">DRIFT</option>
+                <option value="brazil">LOW</option>
+                <option value="stutter">MODERN</option>
+            </select>
+        </div>
+        <div class="group">
+            <label>TENSION_LEVEL</label>
+            <select id="tension">
+                <option value="0">STABLE_ROOT</option>
+                <option value="1">OCTAVE_GHOSTS</option>
+                <option value="2">FIFTH_RESOLVE</option>
+                <option value="3">CHROMATIC_CHAOS</option>
+            </select>
+        </div>
+        <div class="group">
+            <label>NOTE_DENSITY</label>
+            <input type="range" id="density" min="1" max="16" value="8">
+        </div>
+        <div class="group">
+            <label>BPM</label>
+            <input type="number" id="bpm" value="128">
+        </div>
+    </div>
+
+    <div class="btn-row">
+        <button onclick="generate()">[ GENERATE ]</button>
+        <button onclick="randomize()">[ RANDOMIZE ]</button>
+        <button id="playBtn" onclick="togglePlay()">[ PREVIEW ]</button>
+        <button onclick="requestMidi()">[ MIDI_OUT ]</button>
+        <button onclick="pattern = []; render();">[ CLEAR ]</button>
+    </div>
+</div>
+
+<script>
+    let pattern = [], isPlaying = false, synth;
+    const SCALES = [0, 2, 3, 5, 7, 8, 10];
+
+    // --- NEURAL / TEXT FUNCTIONS ---
+    function processText() {
+        const input = document.getElementById('textInput').value.toLowerCase();
+        const words = input.split(' ');
+        pattern = [];
+        
+        // Simple NLP: Looking for keywords to build a pattern
+        for(let i=0; i<16; i++) {
+            let play = false;
+            if (input.includes('offbeat') && i % 2 !== 0) play = true;
+            if (input.includes('fast') && i % 4 === 0) play = true;
+            if (input.includes('every') || input.includes('straight')) play = true;
+            if (input.includes('bounce') && [0, 3, 6, 8, 11].includes(i)) play = true;
+            
+            if (play) {
+                let note = 24;
+                if (input.includes('jump') && i % 8 === 0) note += 12;
+                pattern.push({ step: i, midi: note, velocity: 100 });
+            }
+        }
+        render();
+        document.getElementById('status').innerText = "TEXT_PARSED";
+    }
+
+    function mimicStyle() {
+        if (pattern.length === 0) return alert("Generate or parse a pattern first to mimic it!");
+        
+        // Analyze density and rhythm of current pattern
+        const existingSteps = pattern.map(p => p.step % 8);
+        const newPattern = [];
+        
+        // Generate new loop based on existing "pulse"
+        for(let bar=0; bar<2; bar++) {
+            pattern.forEach(p => {
+                if (Math.random() > 0.2) { // 80% chance to keep original rhythm structure
+                    newPattern.push({
+                        step: p.step + (bar * 16),
+                        midi: p.midi + (Math.random() > 0.8 ? 7 : 0),
+                        velocity: p.velocity * (0.8 + Math.random() * 0.4)
+                    });
+                }
+            });
+        }
+        pattern = newPattern;
+        render(32);
+        document.getElementById('status').innerText = "STYLE_MIMICKED";
+    }
+
+    // --- GENERATION ENGINE ---
+    function randomize() {
+        const selects = document.querySelectorAll('select');
+        selects.forEach(s => s.selectedIndex = Math.floor(Math.random() * s.options.length));
+        document.getElementById('density').value = Math.floor(Math.random() * 16) + 1;
+        generate();
+    }
+
+    function generate() {
+        const algo = document.getElementById('hitAlgo').value;
+        const tension = parseInt(document.getElementById('tension').value);
+        const dens = parseInt(document.getElementById('density').value);
+        pattern = [];
+
+        for (let s = 0; s < 16; s++) {
+            let play = false;
+            let midi = 24;
+
+            if (algo === 'mau_p') play = [0, 1, 1, 0, 0, 1, 1, 0][s % 8];
+            else if (algo === 'jersey') play = [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 1, 0, 0, 1, 0][s];
+            else if (algo === 'amapiano') play = s % 4 === 0 || s === 14;
+            else if (algo === 'phonk') play = [1, 0, 1, 0, 1, 0, 1, 1][s % 8];
+            else play = Math.random() < (dens/16);
+
+            if (play) {
+                if (tension > 1 && s % 8 === 7) midi += 7;
+                if (tension > 0 && s % 4 === 2) midi += 12;
+                pattern.push({ step: s, midi: midi, velocity: 100 + (Math.random()*20) });
+            }
+        }
+        render();
+        document.getElementById('status').innerText = "GENERATED_" + algo;
+    }
+
+    // --- PREVIEW & EXPORT ---
+    async function togglePlay() {
+        if (isPlaying) { Tone.Transport.stop(); Tone.Transport.cancel(); isPlaying = false; return; }
+        await Tone.start();
+        synth = new Tone.MonoSynth({ oscillator: { type: "sawtooth" }, filter: { Q: 3 }, filterEnvelope: { attack: 0.01, decay: 0.1, baseFrequency: 200, octaves: 2 } }).toDestination();
+        
+        Tone.Transport.bpm.value = document.getElementById('bpm').value;
+        pattern.forEach(p => {
+            Tone.Transport.schedule(t => synth.triggerAttackRelease(Tone.Frequency(p.midi, "midi").toNote(), "16n", t, p.velocity/127), `0:0:${p.step}`);
+        });
+        Tone.Transport.loop = true; Tone.Transport.loopEnd = "2m"; Tone.Transport.start();
+        new Tone.Loop(t => Tone.Draw.schedule(() => document.getElementById('playhead').style.left = (Tone.Transport.progress * 100) + '%', t), "32n").start(0);
+        isPlaying = true;
+    }
+
+    function render(totalSteps = 16) {
+        const cont = document.getElementById('notes-container'), grid = document.getElementById('grid-container');
+        cont.innerHTML = ''; grid.innerHTML = '';
+        for (let i = 0; i < totalSteps; i++) {
+            const l = document.createElement('div'); l.className = 'grid-v'; l.style.left = (i/totalSteps*100)+'%'; grid.appendChild(l);
+        }
+        pattern.forEach(p => {
+            const n = document.createElement('div'); n.className = 'note';
+            n.style.left = (p.step/totalSteps*100)+'%'; n.style.width = (100/totalSteps - 0.2)+'%';
+            n.style.bottom = ((p.midi - 12) * 5) + 'px'; cont.appendChild(n);
+        });
+    }
+
+    function requestMidi() {
+        const header = [0x4d, 0x54, 0x68, 0x64, 0x00,0x00,0x00,0x06, 0x00,0x00, 0x00,0x01, 0x00,0x80];
+        let trackData = [0x00, 0xFF, 0x51, 0x03, 0x07, 0xA1, 0x20, 0x00, 0xC0, 0x21];
+        let last = 0;
+        pattern.sort((a,b)=>a.step-b.step).forEach(p => {
+            const start = p.step * 32, end = start + 28;
+            trackData.push(...vlq(start - last), 0x90, p.midi, Math.floor(p.velocity));
+            trackData.push(...vlq(end - start), 0x80, p.midi, 0x00);
+            last = end;
+        });
+        trackData.push(0x00, 0xFF, 0x2F, 0x00);
+        const trkHead = [0x4d, 0x54, 0x72, 0x6b, ...[(trackData.length >> 24) & 0xff, (trackData.length >> 16) & 0xff, (trackData.length >> 8) & 0xff, trackData.length & 0xff]];
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([new Uint8Array([...header, ...trkHead, ...trackData])]));
+        a.download = "neural_bass.mid"; a.click();
+    }
+
+    function vlq(v) { let r = [v & 0x7f]; while (v >>= 7) r.push((v & 0x7f) | 0x80); return r.reverse(); }
+    generate();
+</script>
+</body>
+</html>
